@@ -47,7 +47,8 @@ ARCH = $(shell . "$(JAVA_HOME)/release" 2>/dev/null && echo $$OS_ARCH)
 # architecture goes in its directory; the single-file artifacts below carry it in their names.
 #   target/$(ARCH)/input      the jar jpackage packages, with that architecture's SWT natives
 #   target/$(ARCH)/resources  the staged macOS resources, one directory per distribution channel
-#   target/$(ARCH)/jpackage   where jpackage writes a pkg or DMG before it is renamed into bundles/
+#   target/$(ARCH)/jpackage   where jpackage writes a pkg or DMG before it is renamed into bundles/,
+#                             one directory each, as every recipe clears its own before it starts
 #   bundles/$(ARCH)/          the app bundle
 BUILD_DIR = target/$(ARCH)
 APP_INPUT = $(BUILD_DIR)/input
@@ -67,8 +68,8 @@ APP_PKG = bundles/CSView-$(VERSION)-$(ARCH).pkg
 APP_DMG = bundles/CSView-$(VERSION)-$(ARCH).dmg
 
 # What jpackage writes before it is renamed to the arch- or channel-qualified name above.
-JPACKAGE_PKG = $(JPACKAGE_OUT)/CSView-$(VERSION).pkg
-JPACKAGE_DMG = $(JPACKAGE_OUT)/CSView-$(VERSION).dmg
+JPACKAGE_PKG = $(JPACKAGE_OUT)/appstore/CSView-$(VERSION).pkg
+JPACKAGE_DMG = $(JPACKAGE_OUT)/dmg/CSView-$(VERSION).dmg
 
 # jpackage ships inside the JDK, so locate a JDK rather than trusting whatever
 # `jpackage` happens to be on the PATH (version managers install shims that fail
@@ -104,6 +105,17 @@ define CHECK_JDK_UPDATE
 if [ "$$(printf '%s\n%s\n' "$(MIN_JAVA_RUNTIME)" "$(JAVA_RUNTIME)" | sort -V | head -n 1)" != "$(MIN_JAVA_RUNTIME)" ]; then \
 	echo "JDK at '$(JAVA_HOME)' is $(JAVA_RUNTIME); a release needs $(MIN_JAVA_RUNTIME) or later."; \
 	echo "Install a newer JDK $(JAVA_VERSION), or for a test build: make MIN_JAVA_RUNTIME=$(JAVA_RUNTIME) <target>"; \
+	exit 1; fi
+endef
+
+# The app bundle is not rebuilt when only the JDK or MIN_JAVA_RUNTIME changes, so one made earlier,
+# for a test build say, can hold an older runtime than the JDK selected now. Every recipe that signs
+# or wraps the bundle checks the runtime inside it.
+define CHECK_BUNDLED_RUNTIME
+@bundled=$$(. "$(APP_BUNDLE)/Contents/runtime/Contents/Home/release" && echo "$$JAVA_VERSION"); \
+if [ "$$(printf '%s\n%s\n' "$(MIN_JAVA_RUNTIME)" "$$bundled" | sort -V | head -n 1)" != "$(MIN_JAVA_RUNTIME)" ]; then \
+	echo "$(APP_BUNDLE) holds Java $$bundled; a release needs $(MIN_JAVA_RUNTIME) or later."; \
+	echo "Rebuild it:  rm -rf $(APP_BUNDLE) && make app"; \
 	exit 1; fi
 endef
 
@@ -188,6 +200,7 @@ $(ARCH_JAR): $(SOURCES) pom.xml
 	cp target/$(JAR_FILE) $@
 
 sandbox: $(APP_BUNDLE)
+	$(CHECK_BUNDLED_RUNTIME)
 	codesign --entitlements package/macosx/CSView.entitlements  -f -s "$(APP_KEY)" $(APP_BUNDLE)
 
 verify: $(APP_BUNDLE)
@@ -197,6 +210,7 @@ verify: $(APP_BUNDLE)
 	spctl --assess -v --type execute $(APP_BUNDLE)
 
 sign $(APP_BUNDLE).signed: $(APP_BUNDLE)
+	$(CHECK_BUNDLED_RUNTIME)
 	for item in `find "$<" -depth -type d -name "*.framework" -or -name "*.dylib" -or -name "*.bundle" -or -name CSView -or -name jspawnhelper | sed -e "s/\(.*framework\)/\1\/Versions\/A\//"`;\
 	 	do codesign -vvvv --force --deep --options runtime --entitlements package/macosx/CSView.entitlements \
 			--sign "$(APP_KEY)" --timestamp "$$item" --prefix net.kothar.csview. ;\
@@ -240,6 +254,7 @@ appstore: $(APPSTORE_PKG)
 pkg: $(APP_PKG)
 
 $(APP_PKG): $(APP_BUNDLE)
+	$(CHECK_BUNDLED_RUNTIME)
 	for item in `find "$<" -depth -type d -name "*.framework" -or -name "*.dylib" -or -name "*.bundle" -or -name CSView -or -name jspawnhelper | sed -e "s/\(.*framework\)/\1\/Versions\/A\//"`;\
 		do codesign -vvvv --force --deep --options runtime --entitlements package/macosx/CSView.entitlements \
 			--sign "$(APP_KEY)" --timestamp "$$item" --prefix net.kothar.csview. ;\
@@ -256,7 +271,7 @@ $(APP_PKG): $(APP_BUNDLE)
 $(APPSTORE_PKG): package/macosx/CSView.icns $(ARCH_JAR)
 	$(REQUIRE_JDK)
 	rm -f $@
-	rm -rf $(JPACKAGE_OUT)
+	rm -rf $(dir $(JPACKAGE_PKG))
 	$(call stage_mac_resources,$(STAGED_RESOURCES)/appstore,$(APPSTORE_MIN_OS))
 	$(JPACKAGER) -n CSView \
 		--verbose \
@@ -268,7 +283,7 @@ $(APPSTORE_PKG): package/macosx/CSView.icns $(ARCH_JAR)
 		--app-version $(VERSION) \
 		--description "Fast viewer for CSV files" \
 		--vendor "Kothar Labs" \
-		--dest $(JPACKAGE_OUT) \
+		--dest $(dir $(JPACKAGE_PKG)) \
 		--icon package/macosx/CSView.icns \
 		--resource-dir $(STAGED_RESOURCES)/appstore \
 		--mac-app-store \
@@ -281,6 +296,7 @@ $(APPSTORE_PKG): package/macosx/CSView.icns $(ARCH_JAR)
 		--file-associations package/macosx/csv-files.properties \
 		--file-associations package/macosx/tsv-files.properties \
 		--add-modules $(RUNTIME_MODULES)
+	mkdir -p $(dir $@)
 	mv $(JPACKAGE_PKG) $@
 
 dmg: $(APP_DMG)
@@ -292,15 +308,16 @@ dmg: $(APP_DMG)
 # already baked into the bundle. --app-version here only names the output file.
 $(APP_DMG): $(APP_BUNDLE)
 	$(REQUIRE_JDK)
+	$(CHECK_BUNDLED_RUNTIME)
 	rm -f $@
-	rm -rf $(JPACKAGE_OUT)
+	rm -rf $(dir $(JPACKAGE_DMG))
 	$(call stage_mac_resources,$(STAGED_RESOURCES)/direct,$(DIRECT_MIN_OS))
 	$(JPACKAGER) -n CSView \
 		--verbose \
 		--type dmg \
 		--app-image $(APP_BUNDLE) \
 		--app-version $(VERSION) \
-		--dest $(JPACKAGE_OUT) \
+		--dest $(dir $(JPACKAGE_DMG)) \
 		--resource-dir $(STAGED_RESOURCES)/direct \
 		--mac-sign \
 		--mac-signing-key-user-name "$(USER_NAME)"
@@ -309,6 +326,7 @@ $(APP_DMG): $(APP_BUNDLE)
 zip: $(APP_ZIP)
 
 $(APP_ZIP): $(APP_BUNDLE).signed
+	$(CHECK_BUNDLED_RUNTIME)
 	rm -f $@
 	cd $(dir $(APP_BUNDLE)) && zip -r -D $(abspath $@) $(APP_NAME).app
 
