@@ -2,9 +2,10 @@
 
 CSView does not collect any personal data or send any data to remote servers.
 
-Anonymous download metrics are collected through the Mac App Store 
-and the Bitbucket Downloads page.
+Anonymous download metrics are collected through the Mac App Store
+and through Cloudflare, which hosts the files on download.kothar.net.
 
-Google Analytics is used to track interaction with the Bitbucket project.
+The kothar.net website uses Cloudflare Web Analytics to count page views, and
+GitHub reports the total number of visits to the source code project.
 
-Metrics are not personally identifiable and are not shared with any third parties. 
+Metrics are not personally identifiable and are not shared with any third parties.
