@@ -159,6 +159,59 @@ public class InstanceChannelTest {
     }
 
     @Test
+    public void givesUpOnAnInstanceThatStopsAccepting() throws Exception {
+        Files.createDirectories(directory);
+        UnixDomainSocketAddress address = UnixDomainSocketAddress.of(channel.socketPath());
+        List<SocketChannel> waiting = new ArrayList<>();
+        try (ServerSocketChannel stuck = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            stuck.bind(address, 1);
+
+            // Fill the backlog. macOS refuses the connection after that; Linux makes it wait.
+            for (int i = 0; i < 8; i++) {
+                SocketChannel client = SocketChannel.open(StandardProtocolFamily.UNIX);
+                waiting.add(client);
+                client.configureBlocking(false);
+                try {
+                    client.connect(address);
+                } catch (IOException full) {
+                    break;
+                }
+            }
+
+            long start = System.nanoTime();
+            assertFalse(channel.send(List.of("/data/first.csv")));
+            assertTrue("send should give up after its timeout",
+                    System.nanoTime() - start < TIMEOUT.toNanos() * 4);
+        } finally {
+            for (SocketChannel client : waiting) {
+                client.close();
+            }
+        }
+    }
+
+    @Test
+    public void leavesTheSocketOfARunningInstanceAlone() throws Exception {
+        listen();
+
+        // As when a launch has too many files to hand over, and so opens them itself.
+        InstanceChannel second = new InstanceChannel(directory, TIMEOUT);
+        try {
+            toClose.add(second.listen(paths -> { }));
+            throw new AssertionError("took the socket from the instance listening on it");
+        } catch (IOException expected) {
+        }
+
+        assertTrue(channel.send(List.of("/data/first.csv")));
+        assertEquals(List.of("/data/first.csv"), received.poll(5, TimeUnit.SECONDS));
+
+        // Once the first has gone, the next may listen.
+        toClose.remove(0).close();
+        toClose.add(second.listen(received::add));
+        assertTrue(channel.send(List.of("/data/second.csv")));
+        assertEquals(List.of("/data/second.csv"), received.poll(5, TimeUnit.SECONDS));
+    }
+
+    @Test
     public void keepsTheSocketDirectoryToItsOwner() throws Exception {
         assumeNotNull(Files.getFileAttributeView(base, PosixFileAttributeView.class));
 

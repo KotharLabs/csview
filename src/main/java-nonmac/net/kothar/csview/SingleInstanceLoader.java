@@ -39,7 +39,7 @@ public class SingleInstanceLoader extends BaseLoader {
 		try {
 			instances.listen(this::openFromAnotherLaunch);
 		} catch (IOException e) {
-			System.err.println("Later launches will open in their own process: " + e);
+			System.err.println("Not taking files from later launches: " + e);
 		}
 
 		if (open(args)) {

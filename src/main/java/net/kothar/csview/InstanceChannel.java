@@ -12,12 +12,15 @@ import java.io.IOException;
 import java.net.StandardProtocolFamily;
 import java.net.UnixDomainSocketAddress;
 import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.channels.OverlappingFileLockException;
 import java.nio.channels.ServerSocketChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryFlag;
 import java.nio.file.attribute.AclEntryPermission;
@@ -68,11 +71,19 @@ public class InstanceChannel {
 
     private final Path directory;
     private final Path socket;
+    private final Path lockFile;
     private final Duration timeout;
+
+    /**
+     * Holds the lock on {@link #lockFile} while this instance listens. A field, not a local: the
+     * JDK closes a file channel that is garbage collected, and that would release the lock.
+     */
+    private FileChannel lock;
 
     InstanceChannel(Path directory, Duration timeout) {
         this.directory = directory;
         this.socket = directory.resolve("instance.sock");
+        this.lockFile = directory.resolve("instance.lock");
         this.timeout = timeout;
     }
 
@@ -108,8 +119,11 @@ public class InstanceChannel {
 
         try {
             checkDirectory();
-            try (SocketChannel channel = SocketChannel.open(UnixDomainSocketAddress.of(socket));
+            try (SocketChannel channel = SocketChannel.open(StandardProtocolFamily.UNIX);
                  Watchdog watchdog = Watchdog.start(channel, timeout)) {
+
+                // Under the watchdog too: Linux blocks here while the instance's backlog is full.
+                channel.connect(UnixDomainSocketAddress.of(socket));
 
                 DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Channels.newOutputStream(channel)));
                 writeRequest(out, paths);
@@ -127,31 +141,67 @@ public class InstanceChannel {
      * Starts accepting requests from later launches, passing each one's paths to {@code handler}
      * on a thread of its own. The handler runs off the UI thread.
      *
+     * <p>Only one instance listens at a time. A launch that could not hand its files over may still
+     * have a running instance beside it, whose socket it must leave alone, so the socket belongs to
+     * whoever holds a lock. The operating system releases the lock however that process ends.
+     *
      * @return closes the socket and stops listening
+     * @throws IOException if another instance is listening, or this one cannot
      */
     public Closeable listen(Consumer<List<String>> handler) throws IOException {
         prepareDirectory();
+        acquireLock();
 
-        // A socket file left by an instance that crashed would make bind fail.
-        Files.deleteIfExists(socket);
-
-        ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
+        ServerSocketChannel server = null;
         try {
+            // A socket file left by an instance that crashed would make bind fail.
+            Files.deleteIfExists(socket);
+
+            server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
             server.bind(UnixDomainSocketAddress.of(socket));
         } catch (IOException e) {
-            server.close();
+            if (server != null) {
+                server.close();
+            }
+            releaseLock();
             throw e;
         }
+        ServerSocketChannel listening = server;
         socket.toFile().deleteOnExit();
 
-        Thread acceptor = new Thread(() -> accept(server, handler), "csview-instance-channel");
+        Thread acceptor = new Thread(() -> accept(listening, handler), "csview-instance-channel");
         acceptor.setDaemon(true);
         acceptor.start();
 
         return () -> {
-            server.close();
+            listening.close();
             Files.deleteIfExists(socket);
+            releaseLock();
         };
+    }
+
+    private void acquireLock() throws IOException {
+        // The file stays behind when the lock is released. Deleting it would let one launch lock
+        // the old file while the next creates and locks a new one.
+        FileChannel file = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+        boolean locked = false;
+        try {
+            locked = file.tryLock() != null;
+        } catch (OverlappingFileLockException e) {
+            // Held within this process.
+        } finally {
+            if (!locked) {
+                file.close();
+            }
+        }
+        if (!locked) {
+            throw new IOException("another instance is already listening on " + socket);
+        }
+        lock = file;
+    }
+
+    private void releaseLock() throws IOException {
+        lock.close();
     }
 
     private void accept(ServerSocketChannel server, Consumer<List<String>> handler) {
