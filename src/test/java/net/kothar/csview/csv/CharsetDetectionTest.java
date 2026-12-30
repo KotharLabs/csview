@@ -49,6 +49,34 @@ public class CharsetDetectionTest {
     }
 
     @Test
+    public void sevenBitJapaneseAndKoreanAreNotUtf8() {
+        // Every byte is ASCII, so these decode as UTF-8 too, showing the escape sequences.
+        byte[] japanese = rows("1,東京", 50).getBytes(Charset.forName("ISO-2022-JP"));
+        assertEquals("ISO-2022-JP", detect(japanese, true));
+        byte[] korean = rows("1,서울 상품", 50).getBytes(Charset.forName("ISO-2022-KR"));
+        assertEquals("ISO-2022-KR", detect(korean, true));
+    }
+
+    @Test
+    public void wideCharsetsWithoutAByteOrderMarkAreNotUtf8() {
+        for (String name : new String[] { "UTF-16LE", "UTF-16BE", "UTF-32LE", "UTF-32BE" }) {
+            byte[] wide = rows("id,name,value", 50).getBytes(Charset.forName(name));
+            assertEquals(name, detect(wide, true));
+        }
+    }
+
+    @Test
+    public void strayEscapesAndNulsDoNotStopTextBeingUtf8() {
+        // Terminal colours, as in a saved log. ICU alone calls the ASCII one ISO-8859-1.
+        byte[] ascii = rows("\u001b[31mred\u001b[0m,1", 50).getBytes(StandardCharsets.UTF_8);
+        assertEquals("UTF-8", detect(ascii, true));
+        byte[] japanese = rows("\u001b[31m東京\u001b[0m,1", 50).getBytes(StandardCharsets.UTF_8);
+        assertEquals("UTF-8", detect(japanese, true));
+        byte[] nuls = rows("a,\0,b", 50).getBytes(StandardCharsets.UTF_8);
+        assertEquals("UTF-8", detect(nuls, true));
+    }
+
+    @Test
     public void latin1TextIsNotUtf8() {
         byte[] latin1 = rows("1,café,naïve résumé,Zürich", 50).getBytes(StandardCharsets.ISO_8859_1);
         assertNotEquals("UTF-8", detect(latin1, true));

@@ -174,10 +174,22 @@ public class CSV {
      * charsets' text with any bytes above 127 is very rarely valid UTF-8. Anything else is left to
      * the detector.
      *
+     * <p>The exceptions are the ISO-2022 charsets, which write every character in 7-bit bytes, and
+     * UTF-16 and UTF-32 without a byte order mark, whose ASCII text is ASCII padded with NULs. Both
+     * also decode as UTF-8, but hold escape or NUL characters that plain text seldom does, so the
+     * detector is asked about those samples first.
+     *
      * @param wholeFile whether the sample is the entire file; if not, a character cut off at the
      *                  end of the sample does not count against UTF-8
      */
     static String detectCharset(byte[] sample, int length, boolean wholeFile) {
+        if (hasEscapeOrNul(sample, length)) {
+            String name = askDetector(sample, length);
+            if (name != null && (name.startsWith("ISO-2022-") || name.startsWith("UTF-16") || name.startsWith("UTF-32"))) {
+                return name;
+            }
+        }
+
         CharsetDecoder utf8 = StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT);
@@ -188,6 +200,19 @@ public class CSV {
             return StandardCharsets.UTF_8.name();
         }
 
+        return askDetector(sample, length);
+    }
+
+    private static boolean hasEscapeOrNul(byte[] sample, int length) {
+        for (int i = 0; i < length; i++) {
+            if (sample[i] == 0x1B || sample[i] == 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String askDetector(byte[] sample, int length) {
         CharsetMatch match = new CharsetDetector()
                 .setText(Arrays.copyOf(sample, length))
                 .detect();
