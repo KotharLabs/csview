@@ -50,7 +50,7 @@ public class AboutDialog extends Dialog {
     private static final String RESOURCE_BUNDLE = "net.kothar.csview.Messages";
 
     private static final String HOME_PAGE = "https://www.kothar.net/csview";
-    private static final String SOURCE_URL = "https://github.com/csview-app/csview";
+    private static final String SOURCE_URL = "https://github.com/KotharLabs/csview";
     private static final String ICON_CREDIT_URL = "http://jandousek.cz";
 
     /** The CSView 2 icon, at the size it is drawn and again for screens that can use twice that. */
